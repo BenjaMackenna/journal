@@ -4,8 +4,17 @@ export const PAGE = { width: 1000, height: 1400 };
 export const FORMAT_VERSION = 1;
 // Cada punto: x, y, presión (0–1), altitud (rad), azimut (rad), ms desde el inicio.
 export const STRIDE = 6;
-const PAPER = '#FFFEFB';
-const RULE = '#D6E0DF';
+const LIGHT = { paper: '#FFFEFB', rule: '#D6E0DF', ink: {} };
+// En modo oscuro cambia cómo se ve la tinta, nunca el color guardado.
+const DARK = {
+  paper: '#20282C', rule: '#38454A',
+  ink: { '#24323A': '#E4EAEA', '#176F73': '#5DB8BA', '#B4532A': '#E58A63', '#C99A2E': '#E0B958' },
+};
+let screen = LIGHT;
+export const setInkTheme = (dark) => { screen = dark ? DARK : LIGHT; };
+export const screenColor = (color) => screen.ink[color] ?? color;
+export const newDrawing = (paperStyle, height = PAGE.height) => (
+  { id: crypto.randomUUID(), formatVersion: FORMAT_VERSION, width: PAGE.width, height, paperStyle, strokes: [] });
 const PALM_MS = 500;
 
 const round = (n, k) => Math.round(n * k) / k;
@@ -22,18 +31,20 @@ function widthAt(stroke, i) {
 }
 
 // El grafito se aclara mezclando con el papel; la transparencia marcaría cada unión.
-function softened(hex) {
-  const mix = (i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * 0.68 + 254 * 0.32);
+function softened(hex, paper) {
+  const at = (c, i) => parseInt(c.slice(i, i + 2), 16);
+  const mix = (i) => Math.round(at(hex, i) * 0.68 + at(paper, i) * 0.32);
   return `rgb(${mix(1)},${mix(3)},${mix(5)})`;
 }
 
-export function drawStroke(ctx, stroke) {
+export function drawStroke(ctx, stroke, theme = screen) {
   const pts = stroke.points;
   const n = pts.length;
   if (!n) return;
   ctx.save();
   ctx.lineCap = ctx.lineJoin = 'round';
-  const color = stroke.tool === 'pencil' ? softened(stroke.color) : stroke.color;
+  const ink = theme.ink[stroke.color] ?? stroke.color;
+  const color = stroke.tool === 'pencil' ? softened(ink, theme.paper) : ink;
   ctx.strokeStyle = ctx.fillStyle = color;
   if (stroke.tool === 'highlighter') ctx.globalAlpha = 0.3;
   if (n === STRIDE) {
@@ -64,21 +75,24 @@ export function drawStroke(ctx, stroke) {
   ctx.restore();
 }
 
-export function drawPage(ctx, drawing) {
-  ctx.fillStyle = PAPER;
-  ctx.fillRect(0, 0, PAGE.width, PAGE.height);
-  ctx.fillStyle = RULE;
+export function drawPage(ctx, drawing, theme = screen) {
+  const { height } = drawing;
+  ctx.fillStyle = theme.paper;
+  ctx.fillRect(0, 0, PAGE.width, height);
+  ctx.fillStyle = theme.rule;
   if (drawing.paperStyle === 'lines') {
-    for (let y = 100; y < PAGE.height - 20; y += 44) ctx.fillRect(40, y, PAGE.width - 80, 1.5);
+    for (let y = 100; y < height - 20; y += 44) ctx.fillRect(40, y, PAGE.width - 80, 1.5);
   } else if (drawing.paperStyle === 'dots') {
-    for (let y = 60; y < PAGE.height - 20; y += 40) {
+    for (let y = 60; y < height - 20; y += 40) {
       for (let x = 60; x < PAGE.width - 20; x += 40) {
         ctx.beginPath(); ctx.arc(x, y, 2, 0, Math.PI * 2); ctx.fill();
       }
     }
   }
-  for (const s of drawing.strokes) drawStroke(ctx, s);
+  for (const s of drawing.strokes) drawStroke(ctx, s, theme);
 }
+
+export const drawPrintPage = (ctx, drawing) => drawPage(ctx, drawing, LIGHT);
 
 export function strokeHit(stroke, x, y, radius) {
   const p = stroke.points;
@@ -99,6 +113,7 @@ export class InkPage {
     Object.assign(this, { drawing, tools, onChange, active: null, lastPen: -Infinity, visible: false });
     this.el = document.createElement('div');
     this.el.className = 'ink-page';
+    this.#shape();
     this.el.setAttribute('role', 'img');
     this.el.setAttribute('aria-label', 'Página manuscrita');
     this.base = document.createElement('canvas');
@@ -131,12 +146,21 @@ export class InkPage {
     this.base.width = this.live.width = 0;
   }
 
+  #shape() { this.el.style.aspectRatio = `${PAGE.width} / ${this.drawing.height}`; }
+
+  extend(by) {
+    this.drawing.height = Math.min(PAGE.height, this.drawing.height + by);
+    this.#shape();
+    this.#resize();
+  }
+
   #resize() {
     const px = this.visible ? Math.round(this.el.clientWidth * Math.min(devicePixelRatio || 1, 2)) : 0;
-    if (this.base.width === px) return;
+    const height = Math.round(px * this.drawing.height / PAGE.width);
+    if (this.base.width === px && this.base.height === height) return;
     for (const c of [this.base, this.live]) {
       c.width = px;
-      c.height = Math.round(px * PAGE.height / PAGE.width);
+      c.height = height;
     }
     this.redraw();
     this.#paintLive();
@@ -173,7 +197,7 @@ export class InkPage {
     const altitude = e.altitudeAngle ?? Math.PI / 2;
     return [
       round((e.clientX - rect.left) * PAGE.width / rect.width, 100),
-      round((e.clientY - rect.top) * PAGE.height / rect.height, 100),
+      round((e.clientY - rect.top) * this.drawing.height / rect.height, 100),
       round(pressure, 1000),
       round(e.pointerType === 'pen' ? altitude : Math.PI / 2, 1000),
       round(e.azimuthAngle ?? 0, 1000),
@@ -245,7 +269,7 @@ export class InkPage {
   #paintLive() {
     if (!this.live.width) return;
     const ctx = this.#ctx(this.live);
-    ctx.clearRect(0, 0, PAGE.width, PAGE.height);
+    ctx.clearRect(0, 0, PAGE.width, this.drawing.height);
     const a = this.active;
     if (a?.stroke) drawStroke(ctx, { ...a.stroke, points: a.stroke.points.concat(a.predicted) });
   }

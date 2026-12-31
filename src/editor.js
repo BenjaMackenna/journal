@@ -1,53 +1,62 @@
 import { h } from './dom.js';
 import { Autosave } from './autosave.js';
-import { InkPage, PAGE, FORMAT_VERSION } from './ink.js';
+import { InkPage, PAGE, newDrawing, screenColor } from './ink.js';
+import { loadImage } from './pdf.js';
+import { exportButton } from './share.js';
+import { AREAS } from './templates.js';
 import { isCivilDate } from './dates.js';
 import { SCHEMA_VERSION } from './repository.js';
 
 const COLORS = { Tinta: '#24323A', Petróleo: '#176F73', Terracota: '#B4532A', Ocre: '#C99A2E' };
 const SIZES = { Fino: 2, Medio: 3.5, Grueso: 6 };
 const TOOLS = { pen: 'Pluma', pencil: 'Lápiz', highlighter: 'Destacador', eraser: 'Borrador' };
-const PAPERS = { lines: 'Rayas', dots: 'Puntos', blank: 'Blanco' };
+export const PAPERS = { lines: 'Rayas', dots: 'Puntos', blank: 'Blanco' };
+const PROMPT_HEIGHT = 420;
+const PHOTO_MAX = 2000;
 const STATES = { saved: 'Guardado', saving: 'Guardando…', error: 'No se pudo guardar · Reintentar' };
 
 export const parseTags = (s) => [...new Set(s.split(',').map((t) => t.trim().replace(/^#/, '')).filter(Boolean))];
 
-export function newEntry(localDate, timezoneId) {
+export function newEntry(localDate, timezoneId, templateId = null) {
   const now = new Date().toISOString();
   return {
     entry: {
       id: crypto.randomUUID(), localDate, createdAt: now, updatedAt: now, timezoneId, title: '',
-      templateId: null, tags: [], isArchived: false, deletedAt: null, schemaVersion: SCHEMA_VERSION,
+      templateId, tags: [], isArchived: false, deletedAt: null, schemaVersion: SCHEMA_VERSION,
     },
     blocks: [],
     drawings: new Map(),
+    photos: new Map(),
   };
 }
 
 export class Editor {
-  constructor(repo, data, { tools, start, onTools, onDelete }) {
-    Object.assign(this, { repo, ...data, tools, onTools, onDelete, pages: new Map(), undone: [], done: [] });
+  constructor(repo, data, { tools, start = [], paper = 'lines', exportPdf, onTools, onDelete, onArchive, onFirstSave }) {
+    Object.assign(this, { repo, ...data, tools, paper, exportPdf, onTools, onDelete, onArchive, onFirstSave, stored: !start.length, pages: new Map(), syncers: new Map(), undone: [], done: [] });
     this.dirtyBlocks = new Set();
     this.dirtyDrawings = new Set();
+    this.dirtyPhotos = new Set();
     this.removed = new Set();
     this.autosave = new Autosave(() => this.#save(), { onState: (s) => this.#showState(s) });
     this.#build();
     for (const b of this.blocks) this.#mount(b);
-    if (start) this.#add(start, false);
+    for (const s of start) this.#add(s, false);
   }
 
   async #save() {
-    const blocks = [...this.dirtyBlocks], drawings = [...this.dirtyDrawings], removedBlocks = [...this.removed];
-    this.dirtyBlocks.clear(); this.dirtyDrawings.clear(); this.removed.clear();
+    const blocks = [...this.dirtyBlocks], drawings = [...this.dirtyDrawings], photos = [...this.dirtyPhotos], removedBlocks = [...this.removed];
+    this.dirtyBlocks.clear(); this.dirtyDrawings.clear(); this.dirtyPhotos.clear(); this.removed.clear();
     this.entry.updatedAt = new Date().toISOString();
     try {
-      await this.repo.save({ entry: this.entry, blocks, drawings, removedBlocks });
+      await this.repo.save({ entry: this.entry, blocks, drawings, photos, removedBlocks });
     } catch (e) {
       for (const b of blocks) if (this.blocks.includes(b)) this.dirtyBlocks.add(b);
       for (const d of drawings) if (this.drawings.has(d.id)) this.dirtyDrawings.add(d);
+      for (const p of photos) if (this.photos.has(p.id)) this.dirtyPhotos.add(p);
       for (const b of removedBlocks) this.removed.add(b);
       throw e;
     }
+    if (!this.stored) { this.stored = true; this.onFirstSave(this.entry.id); }
   }
 
   #touchBlock(block) {
@@ -77,8 +86,23 @@ export class Editor {
     });
     const tags = h('input', {
       type: 'text', value: this.entry.tags.join(', '), placeholder: 'Etiquetas, separadas por coma', 'aria-label': 'Etiquetas',
-      oninput: () => { this.entry.tags = parseTags(tags.value); this.autosave.markDirty(); },
+      oninput: () => { this.entry.tags = parseTags(tags.value); syncAreas(); this.autosave.markDirty(); },
     });
+    const areas = h('div', { class: 'chips', role: 'group', 'aria-label': 'Áreas' }, AREAS.map((area) => h('button', {
+      type: 'button', 'data-area': area,
+      onclick: () => {
+        const has = this.entry.tags.includes(area);
+        this.entry.tags = has ? this.entry.tags.filter((t) => t !== area) : [...this.entry.tags, area];
+        tags.value = this.entry.tags.join(', ');
+        syncAreas();
+        this.autosave.markDirty();
+      },
+    }, area)));
+    const syncAreas = () => areas.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(this.entry.tags.includes(b.dataset.area))));
+    syncAreas();
+    this.photoInput = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => this.#addPhoto() });
+    this.notice = h('p', { class: 'notice', role: 'status' });
+    const say = (t) => { this.notice.textContent = t; };
     this.list = h('div', { class: 'blocks' });
     this.toolbar = this.#buildToolbar();
     this.el = h('div', { class: 'editor' },
@@ -87,9 +111,13 @@ export class Editor {
         this.toolbar),
       title, this.list,
       h('div', { class: 'row add' },
-        h('button', { type: 'button', onclick: () => this.#add('drawing') }, '+ Página manuscrita'),
-        h('button', { type: 'button', onclick: () => this.#add('text') }, '+ Texto')),
-      h('div', { class: 'row' }, tags,
+        h('button', { type: 'button', onclick: () => this.#add({ type: 'drawing' }) }, '+ Página manuscrita'),
+        h('button', { type: 'button', onclick: () => this.#add({ type: 'text' }) }, '+ Texto'),
+        h('button', { type: 'button', onclick: () => this.photoInput.click() }, '+ Foto'), this.photoInput),
+      areas, h('div', { class: 'row' }, tags), this.notice,
+      h('div', { class: 'row end' },
+        exportButton('Exportar PDF', 'Guardar PDF', () => this.exportPdf(this), { say }),
+        h('button', { type: 'button', onclick: () => this.onArchive(this) }, this.entry.isArchived ? 'Desarchivar' : 'Archivar'),
         h('button', { type: 'button', class: 'danger', onclick: () => this.onDelete(this) }, 'Mover a papelera')));
   }
 
@@ -106,7 +134,7 @@ export class Editor {
       });
       return h('div', { class: `group ${key}`, role: 'group', 'aria-label': label }, buttons);
     };
-    const swatch = (value) => { const s = h('span', { class: 'swatch' }); s.style.background = value; return s; };
+    const swatch = (value) => { const s = h('span', { class: 'swatch' }); s.paint = () => { s.style.background = screenColor(value); }; s.paint(); return s; };
     const dot = (value) => {
       const s = h('span', { class: 'dot' });
       s.style.width = s.style.height = `${value * 2.4}px`;
@@ -129,6 +157,12 @@ export class Editor {
     return bar;
   }
 
+  // El modo oscuro puede cambiar con la entrada abierta.
+  repaint() {
+    for (const p of this.pages.values()) p.redraw();
+    this.toolbar.querySelectorAll('.swatch').forEach((s) => s.paint());
+  }
+
   #syncTools() {
     this.toolbar.hidden = !this.pages.size;
     this.undoBtn.disabled = !this.done.length;
@@ -137,48 +171,75 @@ export class Editor {
 
   // Con persist=false el bloque inicial se guarda recién con el primer cambio real,
   // así abrir y salir no deja entradas vacías.
-  #add(type, persist = true) {
+  #add(spec, persist = true) {
+    const block = this.#create(spec, (this.blocks.at(-1)?.position ?? -1) + 1);
+    this.blocks.push(block);
+    const el = this.#mount(block);
+    const area = el.querySelector('textarea');
+    if (!persist) { if (this.blocks.length === 1) this.focusOnMount = area; return; }
+    this.autosave.markDirty();
+    el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    area?.focus({ preventScroll: true });
+  }
+
+  #create({ type, prompt, photo }, position) {
     const now = new Date().toISOString();
-    const block = {
-      id: crypto.randomUUID(), entryId: this.entry.id, type, createdAt: now, updatedAt: now,
-      position: (this.blocks.at(-1)?.position ?? -1) + 1,
-    };
+    const block = { id: crypto.randomUUID(), entryId: this.entry.id, type, createdAt: now, updatedAt: now, position };
+    if (prompt) block.prompt = prompt;
     if (type === 'text') block.text = '';
-    else {
+    else if (type === 'photo') {
+      block.photoAssetId = photo.id;
+      this.photos.set(photo.id, photo);
+      this.dirtyPhotos.add(photo);
+    } else {
       const last = [...this.drawings.values()].at(-1);
-      const drawing = {
-        id: crypto.randomUUID(), formatVersion: FORMAT_VERSION, ...PAGE,
-        paperStyle: last?.paperStyle ?? 'lines', strokes: [],
-      };
+      const drawing = newDrawing(last?.paperStyle ?? this.paper, prompt ? PROMPT_HEIGHT : PAGE.height);
       block.drawingAssetId = drawing.id;
+      block.inked = false;
       this.drawings.set(drawing.id, drawing);
       this.dirtyDrawings.add(drawing);
     }
-    this.blocks.push(block);
     this.dirtyBlocks.add(block);
-    const el = this.#mount(block);
-    if (persist) {
-      this.autosave.markDirty();
-      el.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    }
-    if (type === 'text') this.focusOnMount = el.querySelector('textarea');
-    if (persist) this.focusOnMount?.focus({ preventScroll: true });
+    return block;
   }
 
-  #mount(block) {
+  // Volver a codificar la foto la reduce y elimina la ubicación que trae la cámara.
+  async #addPhoto() {
+    const [file] = this.photoInput.files;
+    this.photoInput.value = '';
+    if (!file) return;
+    try {
+      const img = await loadImage(file);
+      const k = Math.min(1, PHOTO_MAX / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = h('canvas');
+      canvas.width = Math.round(img.naturalWidth * k);
+      canvas.height = Math.round(img.naturalHeight * k);
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+      const photo = { id: crypto.randomUUID(), width: canvas.width, height: canvas.height, data: await blob.arrayBuffer() };
+      this.#add({ type: 'photo', photo });
+    } catch { this.notice.textContent = 'No se pudo agregar esa imagen.'; }
+  }
+
+  #isEmpty(block) {
+    if (block.type === 'text') return !block.text.trim();
+    return block.type === 'drawing' && !this.drawings.get(block.drawingAssetId).strokes.length;
+  }
+
+  #mount(block, before = null) {
     const remove = h('button', { type: 'button', class: 'quiet', onclick: () => this.#remove(block, el) }, 'Quitar');
-    let body, extra;
+    let body, extra = [];
     if (block.type === 'text') {
       body = h('textarea', {
-        rows: 3, value: block.text, placeholder: 'Escribe…', 'aria-label': 'Texto', lang: 'es',
-        oninput: () => { block.text = body.value; grow(); this.#touchBlock(block); },
+        rows: block.prompt ? 2 : 3, value: block.text, placeholder: 'Escribe…', 'aria-label': block.prompt ?? 'Texto', lang: 'es',
+        oninput: () => { block.text = body.value; grow(); sync(); this.#touchBlock(block); },
       });
       const grow = () => { body.style.height = 'auto'; body.style.height = `${body.scrollHeight}px`; };
       new ResizeObserver(() => {
         if (!body.isConnected) return;
         if (body.clientWidth !== body.lastWidth) { body.lastWidth = body.clientWidth; grow(); }
       }).observe(body);
-    } else {
+    } else if (block.type === 'drawing') {
       const drawing = this.drawings.get(block.drawingAssetId);
       const page = new InkPage(drawing, {
         tools: this.tools,
@@ -189,27 +250,71 @@ export class Editor {
       });
       this.pages.set(block.id, page);
       body = page.el;
-      extra = h('select', {
+      if (block.prompt) body.setAttribute('aria-label', `Respuesta manuscrita: ${block.prompt}`);
+      const paper = h('select', {
         'aria-label': 'Fondo de papel',
-        onchange: () => { drawing.paperStyle = extra.value; page.redraw(); this.#inkChanged(block); },
+        onchange: () => { drawing.paperStyle = paper.value; page.redraw(); this.#inkChanged(block); },
       }, Object.entries(PAPERS).map(([v, name]) => h('option', { value: v }, name)));
-      extra.value = drawing.paperStyle;
+      paper.value = drawing.paperStyle;
+      extra = [paper];
+      if (drawing.height < PAGE.height) {
+        const more = h('button', { type: 'button', class: 'quiet', onclick: () => {
+          page.extend(300);
+          more.hidden = drawing.height >= PAGE.height;
+          this.#inkChanged(block);
+        } }, '+ Más espacio');
+        extra.push(more);
+      }
+    } else {
+      const photo = this.photos.get(block.photoAssetId);
+      const url = URL.createObjectURL(new Blob([photo.data], { type: 'image/jpeg' }));
+      body = h('img', { class: 'photo', src: url, alt: block.alt || 'Foto', width: photo.width, height: photo.height, onload: () => URL.revokeObjectURL(url) });
     }
-    const el = h('section', { class: `block ${block.type}` }, body, h('div', { class: 'row block-tools' }, extra, remove));
-    this.list.append(el);
+    if (block.type !== 'text') {
+      const alt = h('input', {
+        class: 'alt', type: 'text', value: block.alt ?? '', placeholder: 'Descripción para buscar (opcional)', 'aria-label': 'Descripción',
+        oninput: () => { block.alt = alt.value; this.#touchBlock(block); },
+      });
+      extra.unshift(alt);
+    }
+    const change = block.prompt && h('button', { type: 'button', class: 'quiet', onclick: () => this.#switch(block, el) },
+      block.type === 'text' ? 'Usar lápiz' : 'Usar teclado');
+    const el = h('section', { class: `block ${block.type}` }, block.prompt && h('h2', { class: 'prompt' }, block.prompt),
+      body, h('div', { class: 'row block-tools' }, extra, change, remove));
+    // Solo se cambia de lápiz a teclado mientras no haya nada escrito.
+    const sync = () => { if (change) change.hidden = !this.#isEmpty(block); };
+    if (block.type === 'drawing') this.syncers.set(block.id, sync);
+    sync();
+    this.list.insertBefore(el, before);
     this.#syncTools();
     return el;
   }
 
+  #switch(block, el) {
+    const next = this.#create({ type: block.type === 'text' ? 'drawing' : 'text', prompt: block.prompt }, block.position);
+    this.blocks.splice(this.blocks.indexOf(block), 1, next);
+    const mounted = this.#mount(next, el);
+    this.#discard(block, el);
+    if (this.stored) this.autosave.markDirty();
+    mounted.querySelector('textarea')?.focus({ preventScroll: true });
+  }
+
   #inkChanged(block) {
+    block.inked = !this.#isEmpty(block);
     this.dirtyDrawings.add(this.drawings.get(block.drawingAssetId));
+    this.syncers.get(block.id)?.();
     this.#touchBlock(block);
     this.#syncTools();
   }
 
   #remove(block, el) {
-    const empty = block.type === 'text' ? !block.text.trim() : !this.drawings.get(block.drawingAssetId).strokes.length;
-    if (!empty && !confirm('¿Quitar este bloque? Esta acción no se puede deshacer.')) return;
+    if (!this.#isEmpty(block) && !confirm('¿Quitar este bloque? Esta acción no se puede deshacer.')) return;
+    this.blocks.splice(this.blocks.indexOf(block), 1);
+    this.#discard(block, el);
+    this.autosave.markDirty();
+  }
+
+  #discard(block, el) {
     const page = this.pages.get(block.id);
     if (page) {
       page.destroy();
@@ -219,12 +324,15 @@ export class Editor {
       this.dirtyDrawings.delete(page.drawing);
       this.drawings.delete(page.drawing.id);
     }
-    this.blocks.splice(this.blocks.indexOf(block), 1);
+    if (block.photoAssetId) {
+      this.dirtyPhotos.delete(this.photos.get(block.photoAssetId));
+      this.photos.delete(block.photoAssetId);
+    }
+    this.syncers.delete(block.id);
     this.dirtyBlocks.delete(block);
     this.removed.add(block);
     el.remove();
     this.#syncTools();
-    this.autosave.markDirty();
   }
 
   #step(from, to, undo) {

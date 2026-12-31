@@ -1,65 +1,9 @@
-// Prueba la app en Chromium con lápiz simulado. No reemplaza probar en un iPad real.
-import { createRequire } from 'node:module';
+// Escritura, guardado, uso sin conexión y respaldo. Lápiz simulado en Chromium.
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { extname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { join } from 'node:path';
+import { launch, stroke, wave, dump, saved, strokes, shot, step, finish, server, url, dir } from './lib.mjs';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-const server = createServer((req, res) => {
-  const path = new URL(req.url, 'http://x').pathname.replace(/^\/journal\//, '') || 'index.html';
-  try {
-    const body = readFileSync(join(root, path));
-    res.writeHead(200, { 'content-type': TYPES[extname(path)] ?? 'application/octet-stream' }).end(body);
-  } catch { res.writeHead(404).end(); }
-});
-await new Promise((r) => server.listen(0, r));
-const url = `http://localhost:${server.address().port}/journal/`;
-const dir = mkdtempSync(join(tmpdir(), 'journal-'));
-const shots = process.env.SHOTS;
-const errors = [], foreign = [];
-
-async function launch(name) {
-  const ctx = await chromium.launchPersistentContext(join(dir, name), {
-    viewport: { width: 1180, height: 820 }, hasTouch: true, deviceScaleFactor: 2, acceptDownloads: true,
-  });
-  const page = ctx.pages()[0];
-  page.on('pageerror', (e) => errors.push(e.message));
-  page.on('dialog', (d) => d.accept());
-  page.on('request', (r) => { if (!r.url().startsWith(url) && !r.url().startsWith('blob:')) foreign.push(r.url()); });
-  await page.goto(url);
-  await page.waitForSelector('h1');
-  return { ctx, page };
-}
-
-// Puntos en coordenadas relativas a la página manuscrita.
-const stroke = (page, points, { type = 'pen', end = 'pointerup' } = {}) => page.evaluate(({ points, type, end }) => {
-  const el = document.querySelector('.ink-page');
-  const r = el.getBoundingClientRect();
-  const fire = (name, [x, y, pressure = 0.4]) => el.dispatchEvent(new PointerEvent(name, {
-    pointerId: 7, pointerType: type, bubbles: true, cancelable: true, button: 0, pressure,
-    clientX: r.left + x * r.width, clientY: r.top + y * r.width, altitudeAngle: 0.9, azimuthAngle: 1,
-  }));
-  fire('pointerdown', points[0]);
-  points.slice(1).forEach((p) => fire('pointermove', p));
-  fire(end, points.at(-1));
-}, { points, type, end });
-const wave = (y) => Array.from({ length: 50 }, (_, i) => [0.1 + i * 0.014, y + 0.02 * Math.sin(i / 2), 0.2 + 0.5 * Math.abs(Math.sin(i / 5))]);
-
-const dump = (page) => page.evaluate(async () => {
-  const { JournalRepository } = await import('./src/repository.js');
-  return new JournalRepository().dump();
-});
-const saved = (page) => page.waitForSelector('.status[data-state=saved]');
-const strokes = async (page) => (await dump(page)).drawings.flatMap((d) => d.strokes);
-const shot = (page, name) => shots && page.screenshot({ path: join(shots, `${name}.png`) });
-const step = async (name, fn) => { await fn(); console.log('✓', name); };
-
-try {
+await finish(async () => {
   let { ctx, page } = await launch('a');
 
   await step('abrir y salir sin escribir no crea entradas', async () => {
@@ -101,7 +45,7 @@ try {
     await page.waitForTimeout(600);
     assert.equal((await strokes(page)).length, 3);
     await page.click('[aria-label=Rehacer]');
-    await page.click('text=Borrador');
+    await page.click('.toolbar >> text=Borrador');
     await stroke(page, [[0.5, 0.45], [0.5, 0.55]]);
     await page.waitForTimeout(600);
     assert.equal((await strokes(page)).length, 3);
@@ -139,6 +83,12 @@ try {
     await page.evaluate(() => scrollTo(0, 0));
     await page.waitForTimeout(700);
     await shot(page, 'editor');
+  });
+
+  await step('si iPadOS recarga la app, vuelve a la misma entrada', async () => {
+    await page.reload();
+    await page.waitForSelector('.ink-page');
+    assert.equal(await page.inputValue('.title'), 'Día de ñandúes');
   });
 
   await step('salir justo después de escribir también guarda', async () => {
@@ -187,7 +137,7 @@ try {
     await page.evaluate(() => { navigator.canShare = () => false; });
     await page.click('text=Preparar respaldo');
     const [d] = await Promise.all([page.waitForEvent('download'), page.click('text=Guardar en Archivos')]);
-    backup = join(dir, 'respaldo.json');
+    backup = join(dir, 'respaldo.zip');
     await d.saveAs(backup);
     await shot(page, 'ajustes');
   });
@@ -214,13 +164,13 @@ try {
       await page.click(`text=${action}`);
       await page.waitForSelector('text=La papelera está vacía');
     }
-    assert.deepEqual(await dump(page), { entries: [], blocks: [], drawings: [] });
+    assert.deepEqual(await dump(page), { entries: [], blocks: [], drawings: [], photos: [], templates: [], reviews: [] });
   });
 
   await step('sin desbordes horizontales en iPad y iPhone', async () => {
     for (const [w, hgt] of [[820, 1180], [390, 844]]) {
       await page.setViewportSize({ width: w, height: hgt });
-      for (const v of ['hoy', 'diario', 'ajustes', 'nueva/drawing']) {
+      for (const v of ['hoy', 'diario', 'reflexiones', 'ajustes', 'plantilla/diaria', 'nueva/t:diaria', 'nueva/drawing']) {
         await page.goto(`${url}#/${v}`);
         await page.waitForTimeout(150);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${v} a ${w}px`);
@@ -229,12 +179,5 @@ try {
     }
   });
 
-  assert.deepEqual(errors, []);
-  assert.deepEqual(foreign, [], 'no debe contactar otros servidores');
-  console.log('✓ sin errores ni conexiones externas');
   await ctx.close();
-} finally {
-  server.close(); server.closeAllConnections();
-  rmSync(dir, { recursive: true, force: true });
-}
-process.exit(0);
+});

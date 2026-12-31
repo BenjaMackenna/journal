@@ -1,6 +1,6 @@
 # Journal
 
-Diario personal para iPad y Apple Pencil. Web app instalable, sin servidor, cuentas, analítica ni dependencias. Fase 0 (prototipo).
+Diario personal para iPad y Apple Pencil. Web app instalable, sin servidor, cuentas, analítica ni dependencias. Fases 0 a 2 del plan original; la sincronización (fase 3) no está incluida.
 
 ## Instalar en el iPad
 1. Abre la dirección publicada en Safari.
@@ -18,6 +18,12 @@ Diario personal para iPad y Apple Pencil. Web app instalable, sin servidor, cuen
 - [ ] Cerrar la app a la fuerza justo después de escribir: el trazo sigue ahí.
 - [ ] Modo avión: abrir, escribir, cerrar y volver a abrir.
 - [ ] Ajustes → respaldo: guardar en Archivos y restaurar.
+- [ ] Plantilla guiada: responder con lápiz, cambiar una pregunta a teclado, dejar otras vacías.
+- [ ] Foto desde la cámara y desde Fotos.
+- [ ] PDF de una entrada y de un rango: guardar en Archivos y abrir.
+- [ ] Tema oscuro: la tinta se lee bien.
+- [ ] Recordatorio: el archivo se puede agregar a Calendario.
+- [ ] VoiceOver y teclado externo en los controles.
 
 En iPhone: teclado y «Dibujar con dedo». En Mac: teclado y mouse.
 
@@ -36,18 +42,27 @@ Para ejecutarla: cualquier servidor estático en esta carpeta, con `localhost` o
 | `src/ink.js` | Lápiz, dedo, dibujo y borrador |
 | `src/editor.js` | Bloques, herramientas, deshacer |
 | `src/autosave.js` | Guardado con debounce y reintento |
-| `src/backup.js` | Respaldo con versión y SHA-256 |
+| `src/backup.js` | Respaldo ZIP con manifiesto y SHA-256; también lee el JSON de la versión 1 |
 | `src/dates.js` | Fechas civiles y zona horaria |
-| `src/app.js` | Navegación, Hoy, Diario y Ajustes |
+| `src/app.js` | Navegación, preferencias y actualización |
+| `src/journal-views.js` | Hoy, Diario y Reflexiones |
+| `src/settings-views.js` | Ajustes y edición de plantillas |
+| `src/templates.js` | Plantillas de fábrica, áreas y preguntas de revisión |
+| `src/pdf.js`, `src/zip.js` | Exportación, sin dependencias |
+| `src/share.js` | Hoja de compartir y recordatorio `.ics` |
 | `sw.js` | Uso sin conexión |
 
-**Datos:** `entries`, `blocks` (texto o dibujo), `drawings` y `settings`. La fecha de una entrada es civil (`2026-12-31`) y no cambia con la zona horaria. Cada punto de un trazo guarda `x, y, presión, altitud, azimut, ms` en una página de 1000 × 1400, lo que permitiría convertirlo a PencilKit.
+**Datos (esquema 2):** `entries`, `blocks` (texto, dibujo o foto), `drawings`, `photos`, `templates`, `reviews` y `settings`. La migración 1 → 2 solo agrega almacenes. La fecha de una entrada es civil (`2026-12-31`) y no cambia con la zona horaria. Cada punto de un trazo guarda `x, y, presión, altitud, azimut, ms` en una página de 1000 × 1400, lo que permitiría convertirlo a PencilKit.
 
 ## Limitaciones
 - Probada en Chromium con lápiz simulado; falta validar en Safari y iPad real.
 - Los datos viven solo en el dispositivo y no se sincronizan. El respaldo **no está cifrado**.
-- Sin búsqueda dentro de lo manuscrito.
+- La app no tiene bloqueo propio.
+- El respaldo no incluye las preferencias (tema, letra, zona horaria).
+- El texto del PDF no se puede seleccionar: cada página es una imagen.
+- Sin búsqueda dentro de lo manuscrito; se busca por título, texto, etiquetas y descripción.
 - Editar la misma entrada en dos ventanas a la vez puede perder cambios.
 
-## Pendiente
-Exportación PDF, respaldo ZIP, archivar, fotos, plantillas guiadas, revisiones, modo oscuro y recordatorios.
+## Decisiones pendientes
+- Sincronización entre dispositivos: requiere un servidor o nube, que este proyecto excluye por ahora.
+- Bloqueo local, cifrado del respaldo y reconocimiento de escritura.

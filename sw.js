@@ -1,10 +1,11 @@
 // VERSION se calcula con `npm run version-sw`; una prueba falla si queda desactualizada.
-const VERSION = 'fb4bcdaf53bc';
+const VERSION = '70a790701b6c';
 const PREFIX = 'journal-';
 const FILES = [
   './', 'styles.css', 'manifest.webmanifest',
   'src/app.js', 'src/autosave.js', 'src/backup.js', 'src/dates.js', 'src/dom.js',
-  'src/editor.js', 'src/ink.js', 'src/repository.js',
+  'src/editor.js', 'src/ink.js', 'src/journal-views.js', 'src/pdf.js', 'src/repository.js',
+  'src/settings-views.js', 'src/share.js', 'src/templates.js', 'src/zip.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 

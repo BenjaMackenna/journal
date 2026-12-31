@@ -31,3 +31,19 @@ export function monthGrid(ym) {
   return [...Array(lead).fill(null),
     ...Array.from({ length: days }, (_, i) => `${ym}-${String(i + 1).padStart(2, '0')}`)];
 }
+
+export function addDays(s, n) {
+  const d = new Date(`${s}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+// Semana de lunes a domingo, o mes completo, que contiene la fecha.
+export function period(kind, date) {
+  if (kind === 'month') {
+    const start = `${date.slice(0, 7)}-01`;
+    return { start, end: addDays(`${shiftMonth(date.slice(0, 7), 1)}-01`, -1) };
+  }
+  const start = addDays(date, -((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7));
+  return { start, end: addDays(start, 6) };
+}
