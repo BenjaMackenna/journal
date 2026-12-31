@@ -1,9 +1,9 @@
 import { h } from './dom.js';
 import { Autosave } from './autosave.js';
-import { InkPage, PAGE, newDrawing, screenColor } from './ink.js';
+import { InkPage, PAGE, SHEET_HEIGHT, newDrawing, screenColor } from './ink.js';
 import { loadImage } from './pdf.js';
 import { exportButton } from './share.js';
-import { AREAS } from './templates.js';
+import { AREAS, FREE } from './templates.js';
 import { isCivilDate } from './dates.js';
 import { SCHEMA_VERSION } from './repository.js';
 
@@ -32,14 +32,15 @@ export function newEntry(localDate, timezoneId, templateId = null) {
 
 export class Editor {
   constructor(repo, data, { tools, start = [], paper = 'lines', exportPdf, onTools, onDelete, onArchive, onFirstSave }) {
-    Object.assign(this, { repo, ...data, tools, paper, exportPdf, onTools, onDelete, onArchive, onFirstSave, stored: !start.length, pages: new Map(), syncers: new Map(), undone: [], done: [] });
+    Object.assign(this, { repo, ...data, tools, paper, exportPdf, onTools, onDelete, onArchive, onFirstSave, stored: !start.length, pages: new Map(), syncers: new Map(), elements: new Map(), undone: [], done: [] });
+    this.free = this.entry.templateId === FREE;
     this.dirtyBlocks = new Set();
     this.dirtyDrawings = new Set();
     this.dirtyPhotos = new Set();
     this.removed = new Set();
     this.autosave = new Autosave(() => this.#save(), { onState: (s) => this.#showState(s) });
     this.#build();
-    for (const b of this.blocks) this.#mount(b);
+    for (const b of [...this.blocks]) this.#mount(b);
     for (const s of start) this.#add(s, false);
   }
 
@@ -105,20 +106,58 @@ export class Editor {
     const say = (t) => { this.notice.textContent = t; };
     this.list = h('div', { class: 'blocks' });
     this.toolbar = this.#buildToolbar();
-    this.el = h('div', { class: 'editor' },
+    this.el = h('div', { class: this.free ? 'editor free' : 'editor' },
       h('header', { class: 'editor-bar' },
-        h('div', { class: 'row' }, h('a', { class: 'back', href: '#/diario' }, '‹ Diario'), date, this.status),
+        h('div', { class: 'row' }, h('a', { class: 'back', href: '#/diario' }, '‹ Diario'), date, this.free && this.#buildFreeControls(), this.status),
         this.toolbar),
       title, this.list,
-      h('div', { class: 'row add' },
+      !this.free && h('div', { class: 'row add' },
         h('button', { type: 'button', onclick: () => this.#add({ type: 'drawing' }) }, '+ Página manuscrita'),
         h('button', { type: 'button', onclick: () => this.#add({ type: 'text' }) }, '+ Texto'),
         h('button', { type: 'button', onclick: () => this.photoInput.click() }, '+ Foto'), this.photoInput),
-      areas, h('div', { class: 'row' }, tags), this.notice,
+      !this.free && [areas, h('div', { class: 'row' }, tags)], this.notice,
       h('div', { class: 'row end' },
         exportButton('Exportar PDF', 'Guardar PDF', () => this.exportPdf(this), { say }),
         h('button', { type: 'button', onclick: () => this.onArchive(this) }, this.entry.isArchived ? 'Desarchivar' : 'Archivar'),
         h('button', { type: 'button', class: 'danger', onclick: () => this.onDelete(this) }, 'Mover a papelera')));
+  }
+
+  #buildFreeControls() {
+    this.freePaper = h('select', { 'aria-label': 'Fondo de papel', onchange: () => {
+      for (const p of this.pages.values()) {
+        p.drawing.paperStyle = this.freePaper.value;
+        this.dirtyDrawings.add(p.drawing);
+        p.redraw();
+      }
+      if (this.stored) this.autosave.markDirty();
+    } }, Object.entries(PAPERS).map(([v, name]) => h('option', { value: v }, name)));
+    this.freeSwitch = h('button', { type: 'button', onclick: () => {
+      for (const b of this.blocks.slice(1)) {
+        this.blocks.splice(this.blocks.indexOf(b), 1);
+        this.#discard(b, this.elements.get(b.id));
+      }
+      this.#switch(this.blocks[0], this.elements.get(this.blocks[0].id));
+    } });
+    return [this.freePaper, this.freeSwitch];
+  }
+
+  // Une las hojas vecinas y agrega otra al final antes de que falte espacio.
+  #syncSheets() {
+    if (!this.free) return;
+    const pages = this.blocks.map((b) => this.pages.get(b.id)).filter(Boolean);
+    pages.forEach((p, i) => { p.prev = pages[i - 1] ?? null; p.next = pages[i + 1] ?? null; });
+    const typing = this.blocks[0]?.type === 'text';
+    this.freeSwitch.hidden = !this.blocks.every((b) => this.#isEmpty(b));
+    this.freeSwitch.textContent = typing ? 'Usar lápiz' : 'Usar teclado';
+    this.freePaper.hidden = typing;
+    if (pages.length) this.freePaper.value = pages[0].drawing.paperStyle;
+    // Al abrir, las hojas se montan de a una: solo cuenta la última de la entrada.
+    const last = this.pages.get(this.blocks.at(-1)?.id)?.drawing;
+    if (last?.strokes.some((s) => s.points.some((n, i) => i % 6 === 1 && n > SHEET_HEIGHT / 3))) {
+      const block = this.#create({ type: 'drawing' }, this.blocks.at(-1).position + 1);
+      this.blocks.push(block);
+      this.#mount(block);
+    }
   }
 
   #buildToolbar() {
@@ -193,7 +232,9 @@ export class Editor {
       this.dirtyPhotos.add(photo);
     } else {
       const last = [...this.drawings.values()].at(-1);
-      const drawing = newDrawing(last?.paperStyle ?? this.paper, prompt ? PROMPT_HEIGHT : PAGE.height);
+      const drawing = newDrawing(last?.paperStyle ?? (this.free ? 'blank' : this.paper),
+        this.free ? SHEET_HEIGHT : prompt ? PROMPT_HEIGHT : PAGE.height);
+      if (this.free) drawing.continuous = true;
       block.drawingAssetId = drawing.id;
       block.inked = false;
       this.drawings.set(drawing.id, drawing);
@@ -245,7 +286,7 @@ export class Editor {
         tools: this.tools,
         onChange: (op) => {
           this.done.push(op); this.undone = [];
-          this.#inkChanged(block);
+          this.#opChanged(op);
         },
       });
       this.pages.set(block.id, page);
@@ -280,12 +321,13 @@ export class Editor {
     const change = block.prompt && h('button', { type: 'button', class: 'quiet', onclick: () => this.#switch(block, el) },
       block.type === 'text' ? 'Usar lápiz' : 'Usar teclado');
     const el = h('section', { class: `block ${block.type}` }, block.prompt && h('h2', { class: 'prompt' }, block.prompt),
-      body, h('div', { class: 'row block-tools' }, extra, change, remove));
+      body, !this.free && h('div', { class: 'row block-tools' }, extra, change, remove));
+    this.elements.set(block.id, el);
     // Solo se cambia de lápiz a teclado mientras no haya nada escrito.
-    const sync = () => { if (change) change.hidden = !this.#isEmpty(block); };
+    const sync = () => { if (this.free) this.#syncSheets(); if (change) change.hidden = !this.#isEmpty(block); };
     if (block.type === 'drawing') this.syncers.set(block.id, sync);
-    sync();
     this.list.insertBefore(el, before);
+    sync();
     this.#syncTools();
     return el;
   }
@@ -295,8 +337,15 @@ export class Editor {
     this.blocks.splice(this.blocks.indexOf(block), 1, next);
     const mounted = this.#mount(next, el);
     this.#discard(block, el);
+    this.#syncSheets();
     if (this.stored) this.autosave.markDirty();
     mounted.querySelector('textarea')?.focus({ preventScroll: true });
+  }
+
+  // Borrar cerca del borde puede cambiar también la hoja vecina.
+  #opChanged(op) {
+    const pages = new Set([op.page, ...(op.removed ?? []).map((r) => r.page)]);
+    for (const b of [...this.blocks]) if (pages.has(this.pages.get(b.id))) this.#inkChanged(b);
   }
 
   #inkChanged(block) {
@@ -329,6 +378,7 @@ export class Editor {
       this.photos.delete(block.photoAssetId);
     }
     this.syncers.delete(block.id);
+    this.elements.delete(block.id);
     this.dirtyBlocks.delete(block);
     this.removed.add(block);
     el.remove();
@@ -340,8 +390,7 @@ export class Editor {
     if (!op) return;
     op.page.apply(op, undo);
     to.push(op);
-    const block = this.blocks.find((b) => this.pages.get(b.id) === op.page);
-    this.#inkChanged(block);
+    this.#opChanged(op);
     op.page.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 

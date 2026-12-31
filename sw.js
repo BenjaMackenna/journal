@@ -1,5 +1,5 @@
 // VERSION se calcula con `npm run version-sw`; una prueba falla si queda desactualizada.
-const VERSION = '70a790701b6c';
+const VERSION = '665a0a0fed3f';
 const PREFIX = 'journal-';
 const FILES = [
   './', 'styles.css', 'manifest.webmanifest',

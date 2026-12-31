@@ -3,7 +3,7 @@ import { JournalRepository } from './repository.js';
 import { Editor, newEntry } from './editor.js';
 import { setInkTheme } from './ink.js';
 import { createPdf } from './pdf.js';
-import { mergeTemplates } from './templates.js';
+import { FREE, mergeTemplates } from './templates.js';
 import { DEFAULT_TZ, civilDate, isCivilDate } from './dates.js';
 import { showToday, showDiary, showReflections } from './journal-views.js';
 import { showSettings, showTemplate } from './settings-views.js';
@@ -67,6 +67,7 @@ function openEditor(data, start) {
 
 async function openNew(kind, date) {
   const day = isCivilDate(date) ? date : civilDate(prefs.timezone);
+  if (kind === FREE) return openEditor(newEntry(day, prefs.timezone, FREE), [{ type: 'drawing' }]);
   if (kind?.startsWith('t:')) {
     const t = (await templates()).find((x) => x.id === kind.slice(2));
     const prompts = t?.orderedPrompts.map((p) => p.trim()).filter(Boolean) ?? [];

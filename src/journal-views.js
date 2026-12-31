@@ -2,12 +2,14 @@
 import { h } from './dom.js';
 import { Autosave } from './autosave.js';
 import { drawPage, PAGE } from './ink.js';
-import { AREAS, REVIEW_PROMPTS } from './templates.js';
+import { AREAS, FREE, FREE_LABEL, REVIEW_PROMPTS } from './templates.js';
 import { addDays, civilDate, formatCivil, monthGrid, period, shiftMonth } from './dates.js';
 
 const plain = (s) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const SHORT = { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' };
+
+const labels = (entry) => (entry.templateId === FREE ? [FREE_LABEL, ...entry.tags] : entry.tags);
 
 export function entryCard(repo, { entry, blocks }, actions) {
   const text = blocks.map((b) => (b.text ?? b.alt ?? '').trim()).filter(Boolean).join(' ');
@@ -20,6 +22,7 @@ export function entryCard(repo, { entry, blocks }, actions) {
     h('span', { class: 'meta' }, [
       ink.length && plural(ink.length, 'página manuscrita', 'páginas manuscritas'),
       photos.length && plural(photos.length, 'foto', 'fotos'),
+      entry.templateId === FREE && 'Texto libre',
       ...entry.tags.map((t) => `#${t}`)].filter(Boolean).join(' · ')));
   const link = h('a', { class: 'card-link', href: entry.deletedAt ? null : `#/entrada/${entry.id}` }, info);
   if (ink.length) {
@@ -64,7 +67,8 @@ export async function showToday({ repo, prefs, templates }) {
         : h('a', { class: 'primary', href: '#/nueva/drawing' }, 'Escribir hoy'),
       todays.length > 0 && h('a', { class: 'button', href: '#/nueva/drawing' }, 'Nueva entrada'),
       h('a', { class: 'button', href: '#/nueva/text' }, 'Usar teclado')),
-    enabled.length > 0 && [h('h2', {}, 'Con preguntas'), h('div', { class: 'row' },
+    [h('h2', {}, 'Elige cómo escribir'), h('div', { class: 'row' },
+      h('a', { class: 'button', href: `#/nueva/${FREE}` }, 'Texto libre'),
       enabled.map((t) => h('a', { class: 'button', href: `#/nueva/t:${t.id}` }, t.title || 'Sin nombre')))],
     todays.length > 0 && [h('h2', {}, 'Hoy'), cards(repo, todays)],
     recent.length > 0 && [h('h2', {}, 'Recientes'), cards(repo, recent)]);
@@ -100,7 +104,7 @@ export async function showDiary({ repo, prefs }) {
   };
 
   const drawFilters = () => {
-    const tags = [...new Set(shown().flatMap((x) => x.entry.tags))].sort((a, b) => a.localeCompare(b, 'es'));
+    const tags = [...new Set(shown().flatMap((x) => labels(x.entry)))].sort((a, b) => a.localeCompare(b, 'es'));
     if (!tags.includes(diary.tag)) diary.tag = null;
     const some = everything.some((x) => x.entry.isArchived);
     if (!some && diary.archived) { diary.archived = false; update(); return; }
@@ -114,8 +118,8 @@ export async function showDiary({ repo, prefs }) {
     const words = plain(diary.query).split(/\s+/).filter(Boolean);
     const found = shown().filter(({ entry, blocks }) => {
       if (diary.day && entry.localDate !== diary.day) return false;
-      if (diary.tag && !entry.tags.includes(diary.tag)) return false;
-      const hay = plain([entry.title, ...entry.tags, ...blocks.flatMap((b) => [b.text ?? '', b.alt ?? ''])].join(' '));
+      if (diary.tag && !labels(entry).includes(diary.tag)) return false;
+      const hay = plain([entry.title, ...labels(entry), ...blocks.flatMap((b) => [b.text ?? '', b.alt ?? ''])].join(' '));
       return words.every((w) => hay.includes(w));
     });
     results.replaceChildren(

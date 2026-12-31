@@ -12,6 +12,10 @@ export function mergeTemplates(stored) {
   return [...DEFAULT_TEMPLATES.map((t) => byId.get(t.id) ?? structuredClone(t)), ...stored.filter((t) => !isDefault.has(t.id))];
 }
 
+// Categoría sin preguntas ni bloques: una hoja continua.
+export const FREE = 'libre';
+export const FREE_LABEL = 'texto libre';
+
 export const AREAS = ['personal', 'relaciones', 'trabajo', 'aprendizaje', 'ideas', 'gratitud', 'viajes'];
 
 export const REVIEW_PROMPTS = {

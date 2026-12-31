@@ -1,6 +1,6 @@
 // PDF A4 sin dependencias. Cada página se dibuja en un canvas, así acentos,
 // emojis y tinta salen igual que en pantalla (el texto no queda seleccionable).
-import { drawPrintPage, PAGE } from './ink.js';
+import { drawPrintPage, spillsDown, PAGE } from './ink.js';
 import { formatCivil } from './dates.js';
 
 const W = 1240, H = 1754, MARGIN = 80, SCALE = 1.5;
@@ -113,9 +113,12 @@ export async function createPdf(ids, load) {
     if (entry.title) await text(entry.title, { font: '44px Georgia, serif', line: 56 });
     if (entry.tags.length) await text(entry.tags.map((t) => `#${t}`).join('  '), { font: '22px system-ui, sans-serif', color: '#176F73', line: 32 });
     y += 16;
-    for (const b of blocks) {
+    for (const [i, b] of blocks.entries()) {
       const drawing = drawings.get(b.drawingAssetId), photo = photos.get(b.photoAssetId);
-      if (!b.text?.trim() && !drawing?.strokes.length && !photo) continue;
+      const sheet = (block) => { const d = drawings.get(block?.drawingAssetId); return d?.continuous ? d : null; };
+      const near = drawing?.continuous ? { prev: sheet(blocks[i - 1]), next: sheet(blocks[i + 1]) } : {};
+      const continued = near.prev && spillsDown(near.prev);
+      if (!b.text?.trim() && !drawing?.strokes.length && !photo && !continued) continue;
       if (b.prompt) {
         // La pregunta no debe quedar sola al pie de la página.
         if (y > H - MARGIN - 160) await start();
@@ -125,7 +128,7 @@ export async function createPdf(ids, load) {
       else if (drawing) {
         await place(PAGE.width, drawing.height, () => {
           ctx.beginPath(); ctx.rect(0, 0, PAGE.width, drawing.height); ctx.clip();
-          drawPrintPage(ctx, drawing);
+          drawPrintPage(ctx, drawing, near);
         });
       } else {
         const img = await loadImage(new Blob([photo.data], { type: 'image/jpeg' }));

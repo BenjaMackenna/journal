@@ -107,6 +107,14 @@ button[aria-pressed=true] { background: var(--tint); border-color: var(--accent)
 .check { margin: 18px 0; min-height: 44px; }
 .check input { width: 24px; min-height: 24px; accent-color: var(--accent); }
 
+/* Texto libre: hojas pegadas, como un solo papel. */
+.free .blocks { gap: 0; }
+.free .block { background: var(--sheet); }
+.free .ink-page { border-width: 0 1px; border-radius: 0; }
+.free .block:first-child .ink-page { border-top-width: 1px; }
+.free .block:last-child .ink-page { border-bottom-width: 1px; }
+.free textarea { min-height: 70dvh; padding: 24px; border: 1px solid var(--line); border-radius: 4px; }
+
 /* Al escribir, el papel ocupa todo el ancho y la navegación desaparece. */
 .writing { padding-left: env(safe-area-inset-left); }
 .writing nav { display: none; }

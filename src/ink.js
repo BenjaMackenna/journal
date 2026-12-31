@@ -1,6 +1,9 @@
 // Motor de tinta. Los trazos se guardan como datos en coordenadas de página,
 // independientes del tamaño de pantalla.
 export const PAGE = { width: 1000, height: 1400 };
+// Hojas de texto libre: alto múltiplo del renglón, para que calcen una bajo otra.
+const RULE_GAP = 44;
+export const SHEET_HEIGHT = RULE_GAP * 32;
 export const FORMAT_VERSION = 1;
 // Cada punto: x, y, presión (0–1), altitud (rad), azimut (rad), ms desde el inicio.
 export const STRIDE = 6;
@@ -75,24 +78,54 @@ export function drawStroke(ctx, stroke, theme = screen) {
   ctx.restore();
 }
 
-export function drawPage(ctx, drawing, theme = screen) {
+const bounds = new WeakMap();
+function verticalBounds(stroke) {
+  let b = bounds.get(stroke);
+  if (!b) {
+    b = [Infinity, -Infinity];
+    for (let i = 0; i < stroke.points.length; i += STRIDE) {
+      const w = widthAt(stroke, i) / 2;
+      b = [Math.min(b[0], stroke.points[i + 1] - w), Math.max(b[1], stroke.points[i + 1] + w)];
+    }
+    bounds.set(stroke, b);
+  }
+  return b;
+}
+const overflows = (stroke, drawing, down) => (down ? verticalBounds(stroke)[1] > drawing.height : verticalBounds(stroke)[0] < 0);
+export const spillsDown = (drawing) => drawing.strokes.some((s) => overflows(s, drawing, true));
+
+// Un trazo pertenece a la hoja donde empezó; si cruza el borde, la vecina dibuja el resto.
+function drawSpill(ctx, drawing, { prev, next } = {}, theme = screen) {
+  for (const [other, down, dy] of [[prev, true, -(prev?.height ?? 0)], [next, false, drawing.height]]) {
+    if (!other) continue;
+    ctx.save();
+    ctx.translate(0, dy);
+    for (const s of other.strokes) if (overflows(s, other, down)) drawStroke(ctx, s, theme);
+    ctx.restore();
+  }
+}
+
+export function drawPage(ctx, drawing, theme = screen, neighbors) {
   const { height } = drawing;
   ctx.fillStyle = theme.paper;
   ctx.fillRect(0, 0, PAGE.width, height);
   ctx.fillStyle = theme.rule;
   if (drawing.paperStyle === 'lines') {
-    for (let y = 100; y < height - 20; y += 44) ctx.fillRect(40, y, PAGE.width - 80, 1.5);
+    const [from, to] = drawing.continuous ? [0, height] : [100, height - 20];
+    for (let y = from; y < to; y += RULE_GAP) ctx.fillRect(40, y, PAGE.width - 80, 1.5);
   } else if (drawing.paperStyle === 'dots') {
-    for (let y = 60; y < height - 20; y += 40) {
+    const [from, to, gap] = drawing.continuous ? [RULE_GAP / 2, height, RULE_GAP] : [60, height - 20, 40];
+    for (let y = from; y < to; y += gap) {
       for (let x = 60; x < PAGE.width - 20; x += 40) {
         ctx.beginPath(); ctx.arc(x, y, 2, 0, Math.PI * 2); ctx.fill();
       }
     }
   }
   for (const s of drawing.strokes) drawStroke(ctx, s, theme);
+  drawSpill(ctx, drawing, neighbors, theme);
 }
 
-export const drawPrintPage = (ctx, drawing) => drawPage(ctx, drawing, LIGHT);
+export const drawPrintPage = (ctx, drawing, neighbors) => drawPage(ctx, drawing, LIGHT, neighbors);
 
 export function strokeHit(stroke, x, y, radius) {
   const p = stroke.points;
@@ -110,7 +143,7 @@ export function strokeHit(stroke, x, y, radius) {
 // Una página: canvas base (trazos terminados) y canvas vivo (trazo en curso).
 export class InkPage {
   constructor(drawing, { tools, onChange }) {
-    Object.assign(this, { drawing, tools, onChange, active: null, lastPen: -Infinity, visible: false });
+    Object.assign(this, { drawing, tools, onChange, active: null, lastPen: -Infinity, visible: false, prev: null, next: null });
     this.el = document.createElement('div');
     this.el.className = 'ink-page';
     this.#shape();
@@ -173,7 +206,12 @@ export class InkPage {
     return ctx;
   }
 
-  redraw() { if (this.base.width) drawPage(this.#ctx(this.base), this.drawing); }
+  redraw() {
+    if (!this.base.width) return;
+    drawPage(this.#ctx(this.base), this.drawing, undefined, { prev: this.prev?.drawing, next: this.next?.drawing });
+  }
+
+  #redrawAll() { for (const p of [this.prev, this, this.next]) p?.redraw(); }
 
   // Safari aplica touch-action por igual a dedo y lápiz. Cancelar solo los toques
   // del lápiz deja que escriba sin desplazar, y que el dedo siga desplazando.
@@ -250,16 +288,21 @@ export class InkPage {
     this.active.last = [x, y];
     const steps = Math.max(1, Math.ceil(Math.hypot(x - x0, y - y0) / 8));
     let hit = false;
-    for (let i = 1; i <= steps; i++) hit = this.#eraseAt(x0 + (x - x0) * i / steps, y0 + (y - y0) * i / steps) || hit;
-    if (hit) this.redraw();
+    for (let i = 1; i <= steps; i++) {
+      const px = x0 + (x - x0) * i / steps, py = y0 + (y - y0) * i / steps;
+      hit = this.#eraseAt(this, px, py) || hit;
+      if (this.prev) hit = this.#eraseAt(this.prev, px, py + this.prev.drawing.height) || hit;
+      if (this.next) hit = this.#eraseAt(this.next, px, py - this.drawing.height) || hit;
+    }
+    if (hit) this.#redrawAll();
   }
 
-  #eraseAt(x, y) {
-    const { strokes } = this.drawing;
+  #eraseAt(page, x, y) {
+    const { strokes } = page.drawing;
     let hit = false;
     for (let i = strokes.length - 1; i >= 0; i--) {
       if (!strokeHit(strokes[i], x, y, 10)) continue;
-      this.active.removed.push({ index: i, stroke: strokes[i] });
+      this.active.removed.push({ page, index: i, stroke: strokes[i] });
       strokes.splice(i, 1);
       hit = true;
     }
@@ -267,10 +310,24 @@ export class InkPage {
   }
 
   #paintLive() {
+    this.#paintLiveStroke(this.active, 0);
+    // El trazo en curso también se ve al cruzar a la hoja vecina.
+    const pts = this.active?.stroke?.points;
+    const y = pts?.at(-STRIDE + 1);
+    if (this.next && (this.next.spilled || y > this.drawing.height - 20)) this.next.#paintSpilled(this.active, -this.drawing.height);
+    if (this.prev && (this.prev.spilled || y < 20)) this.prev.#paintSpilled(this.active, this.prev.drawing.height);
+  }
+
+  #paintSpilled(active, dy) {
+    this.spilled = Boolean(active?.stroke);
+    this.#paintLiveStroke(active, dy);
+  }
+
+  #paintLiveStroke(a, dy) {
     if (!this.live.width) return;
     const ctx = this.#ctx(this.live);
     ctx.clearRect(0, 0, PAGE.width, this.drawing.height);
-    const a = this.active;
+    ctx.translate(0, dy);
     if (a?.stroke) drawStroke(ctx, { ...a.stroke, points: a.stroke.points.concat(a.predicted) });
   }
 
@@ -296,6 +353,8 @@ export class InkPage {
     if (a.stroke) {
       this.drawing.strokes.push(a.stroke);
       if (this.base.width) drawStroke(this.#ctx(this.base), a.stroke);
+      if (overflows(a.stroke, this.drawing, true)) this.next?.redraw();
+      if (overflows(a.stroke, this.drawing, false)) this.prev?.redraw();
       this.#paintLive();
       this.onChange({ page: this, added: a.stroke });
     } else if (a.removed.length) {
@@ -309,10 +368,10 @@ export class InkPage {
       if (undo) strokes.splice(strokes.indexOf(op.added), 1);
       else strokes.push(op.added);
     } else if (undo) {
-      for (const r of [...op.removed].reverse()) strokes.splice(r.index, 0, r.stroke);
+      for (const r of [...op.removed].reverse()) r.page.drawing.strokes.splice(r.index, 0, r.stroke);
     } else {
-      for (const r of op.removed) strokes.splice(r.index, 1);
+      for (const r of op.removed) r.page.drawing.strokes.splice(r.index, 1);
     }
-    this.redraw();
+    this.#redrawAll();
   }
 }

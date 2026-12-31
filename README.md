@@ -54,6 +54,8 @@ Para ejecutarla: cualquier servidor estático en esta carpeta, con `localhost` o
 
 **Datos (esquema 2):** `entries`, `blocks` (texto, dibujo o foto), `drawings`, `photos`, `templates`, `reviews` y `settings`. La migración 1 → 2 solo agrega almacenes. La fecha de una entrada es civil (`2026-12-31`) y no cambia con la zona horaria. Cada punto de un trazo guarda `x, y, presión, altitud, azimut, ms` en una página de 1000 × 1400, lo que permitiría convertirlo a PencilKit.
 
+**Texto libre** (`templateId: 'libre'`): hojas de 1408 de alto con `continuous: true`. Un trazo pertenece a la hoja donde empezó y sus puntos pueden salirse de ella; la vecina dibuja el resto.
+
 ## Limitaciones
 - Probada en Chromium con lápiz simulado; falta validar en Safari y iPad real.
 - Los datos viven solo en el dispositivo y no se sincronizan. El respaldo **no está cifrado**.
