@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!-- Impide que la app se comunique con cualquier otro servidor. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Journal</title>
+  <meta name="theme-color" content="#FAF8F3">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Journal">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="src/app.js"></script>
+</head>
+<body>
+  <nav id="nav" aria-label="Principal">
+    <span class="brand">Journal</span>
+    <a href="#/hoy">Hoy</a>
+    <a href="#/diario">Diario</a>
+    <a href="#/ajustes">Ajustes</a>
+  </nav>
+  <main id="main" tabindex="-1"></main>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "name": "journal",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "version-sw": "node tools/version.mjs --write",
+    "test": "node --test tests/unit.test.mjs",
+    "test:e2e": "node tests/e2e.mjs"
+  }
+}
